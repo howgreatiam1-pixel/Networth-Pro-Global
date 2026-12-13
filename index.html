@@ -1071,8 +1071,11 @@ const AF = {
     { k: 'notes', l: 'Notes' } ],
   'Gold': [
     { k: 'name', l: 'Description (coins, jewellery, SGB)', req: 1 },
-    { k: 'units', l: 'Grams', t: 'num', req: 1 },
-    { k: 'price', l: 'Price per gram today', t: 'num' },
+    { k: 'karat', l: 'Purity', t: 'sel', o: [['24', '24K (99.9%)'], ['22', '22K (91.6%)'], ['18', '18K (75%)']] },
+    { k: 'units', l: 'Grams held', t: 'num', req: 1 },
+    { k: 'cost', l: 'Average buy price (₹ per gram)', t: 'num' },
+    { k: 'price', l: 'Price per gram (₹, fetched automatically)', t: 'num' },
+    { k: '_fetch', l: 'Fetch latest gold price', t: 'btn', kind: 'gold' },
     { k: 'notes', l: 'Notes' } ],
   'Crypto': [
     { k: 'name', l: 'Coin (type to search)', req: 1, t: 'lookup', kind: 'crypto' },
@@ -1131,7 +1134,7 @@ function openAssetForm(type, vals, onSave, onDel) {
 }
 
 async function fetchPriceInForm(kind) {
-  const el = $(kind === 'mf' ? '#f_code' : kind === 'crypto' ? '#f_cgid' : '#f_symbol');
+  const el = $(kind === 'mf' ? '#f_code' : kind === 'crypto' ? '#f_cgid' : kind === 'gold' ? '#f_karat' : '#f_symbol');
   const key = el ? el.value.trim() : '';
   if (!key) return toast(kind === 'mf' ? 'Pick a fund or enter its scheme code' : 'Enter the NSE symbol first');
   toast('Fetching latest price…');
@@ -1195,7 +1198,7 @@ async function pickLookup(el) {
 function autoRefresh() {
   if (!KEY || !S || !VAULT) return;
   if (Date.now() - (VAULT.lastAuto || 0) < 6 * 36e5) return;
-  if (!S.assets.some(a => a.code || a.symbol || a.cgid)) return;
+  if (!S.assets.some(a => a.code || a.symbol || a.cgid || a.karat)) return;
   VAULT.lastAuto = Date.now();
   refreshPrices(true);
 }
@@ -1252,6 +1255,23 @@ async function fetchCrypto(id) {
     return { error: /not found/i.test(e.message) ? 'Coin not found. Pick it from the search suggestions.' : quoteError(e, '') };
   }
 }
+async function fetchGold(karat) {
+  const px = PROXY();
+  if (!px) return { error: 'Gold prices need the proxy URL. Set it in Settings.' };
+  try {
+    const q = await getJson(`${px}/gold/price?karat=${encodeURIComponent(karat)}`);
+    const price = +q.pricePerGram;
+    if (!(price > 0)) throw new Error('no price');
+    let spark = null;
+    try {
+      const h = await getJson(`${px}/gold/history?karat=${encodeURIComponent(karat)}&days=30`);
+      spark = (h.points || []).map(p => p.c);
+    } catch (e) { /* trend line is optional */ }
+    return { price, prev: +q.previousClose > 0 ? +q.previousClose : null, date: q.date || '', spark };
+  } catch (e) {
+    return { error: /not found/i.test(e.message) ? 'Gold price not available right now.' : quoteError(e, '') };
+  }
+}
 const fxCache = {};
 async function fxRate(from) {
   if (!from || from === 'INR') return 1;
@@ -1267,6 +1287,7 @@ async function fxRate(from) {
 }
 async function fetchQuote(kind, key, ex) {
   if (kind === 'crypto') return fetchCrypto(key);
+  if (kind === 'gold') return fetchGold(key);
   const c = VAULT && VAULT.cfg ? VAULT.cfg : {}, px = PROXY();
   if (kind === 'mf') {
     try { return await fetchFund(key); } catch (e) { /* fall back to a configured NAV source */ }
@@ -1321,8 +1342,8 @@ async function searchMF(q) {
   throw err;
 }
 async function applyQuote(a) {
-  const kind = a.cgid ? 'crypto' : (!!a.code && !a.symbol) ? 'mf' : 'stock';
-  const key = kind === 'crypto' ? a.cgid : kind === 'mf' ? a.code : a.symbol;
+  const kind = a.cgid ? 'crypto' : a.karat ? 'gold' : (!!a.code && !a.symbol) ? 'mf' : 'stock';
+  const key = kind === 'crypto' ? a.cgid : kind === 'gold' ? a.karat : kind === 'mf' ? a.code : a.symbol;
   const r = await fetchQuote(kind, key, a.ex);
   if (r.price) {
     a.price = r.price; a.prev = r.prev || null; a.spark = r.spark || null;
@@ -1334,7 +1355,7 @@ async function applyQuote(a) {
 }
 async function refreshPrices(silent = false) {
   if (isAll()) return refreshAllProfiles(silent);
-  const L = S.assets.filter(a => a.symbol || a.code || a.cgid);
+  const L = S.assets.filter(a => a.symbol || a.code || a.cgid || a.karat);
   if (!L.length) { if (!silent) toast('Add a stock symbol or fund code first'); return; }
   let ok = 0, fail = 0;
   for (const a of L) { (await applyQuote(a)) ? ok++ : fail++; }
@@ -1380,7 +1401,7 @@ function assetList() {
     .sort((a, b) => av(b) - av(a));
   if (!list.length) return '<p class="muted" style="margin-top:12px">No holdings match.</p>';
   return list.map(a => {
-    const priced = !!(a.symbol || a.code || a.cgid);
+    const priced = !!(a.symbol || a.code || a.cgid || a.karat);
     const key = a.symbol ? esc(a.symbol) : a.code ? 'Scheme ' + esc(a.code) : '';
     const pl = a.cost && a.units && a.price ? (a.price - a.cost) * a.units : null;
     const ch = dayChange(a);
